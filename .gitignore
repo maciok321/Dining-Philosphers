@@ -1,0 +1,19 @@
+# Compiled binaries
+philosophers
+
+# macOS system files
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Build directories
+*.o
+*.out
+*.exe
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
