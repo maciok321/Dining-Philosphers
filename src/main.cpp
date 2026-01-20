@@ -38,12 +38,10 @@ static const char *to_string(State s)
 struct Snapshot
 {
     std::vector<State> states;
-    std::vector<int> fork_owner; // -1 = wolny, inaczej id filozofa
+    std::vector<int> fork_owner;
     std::deque<int> hungry_queue;
     std::vector<int> eat_count;
     std::vector<bool> granted;
-
-    // NOWE: progress 0..100 dla aktualnej czynności (thinking/eating)
     std::vector<int> progress;
 };
 
@@ -59,7 +57,6 @@ public:
           eat_count_(n, 0),
           progress_(n, 0) {}
 
-    // NOWE: aktualizacja progressu (0..100)
     void set_progress(int id, int percent)
     {
         percent = std::clamp(percent, 0, 100);
@@ -67,13 +64,12 @@ public:
         progress_[id] = percent;
     }
 
-    // Filozof prosi o jedzenie i czeka aż dostanie "granted"
     void request_to_eat(int id)
     {
         std::unique_lock<std::mutex> lock(m_);
 
         states_[id] = State::Hungry;
-        progress_[id] = 0; // ważne: w hungry nie pokazujemy starego 100%
+        progress_[id] = 0;
 
         if (!in_queue_[id])
         {
@@ -82,18 +78,16 @@ public:
         }
 
         schedule_nolock();
-        cv_.notify_all(); // ktoś mógł dostać granted
+        cv_.notify_all();
 
         cv_.wait(lock, [&]
                  { return granted_[id]; });
 
-        // Mamy pozwolenie i trzymamy lock -> zajmujemy widelce atomowo
         fork_owner_[left_fork(id)] = id;
         fork_owner_[right_fork(id)] = id;
 
-        granted_[id] = false; // zużyliśmy pozwolenie
+        granted_[id] = false;
         states_[id] = State::Eating;
-        // progress zostanie “od 0 do 100” robiony w Philosopher::eat()
     }
 
     void finish_eating(int id)
@@ -107,8 +101,6 @@ public:
 
         eat_count_[id] += 1;
         states_[id] = State::Thinking;
-        // NIE zeruję progressu tutaj — zostaje 100% po jedzeniu,
-        // a na starcie myślenia i tak ustawimy 0% (i będzie ładny “pełny pasek” przez chwilę)
 
         schedule_nolock();
         cv_.notify_all();
@@ -120,7 +112,7 @@ public:
         remove_from_queue_nolock(id);
         granted_[id] = false;
         states_[id] = State::Thinking;
-        progress_[id] = 100; // “zakończony” wątek wygląda jak pełny THINKING
+        progress_[id] = 100;
 
         schedule_nolock();
         cv_.notify_all();
@@ -144,7 +136,7 @@ private:
     std::vector<bool> granted_;
     std::vector<int> eat_count_;
 
-    std::vector<int> progress_; // NOWE
+    std::vector<int> progress_;
 
     int left_fork(int id) const { return id; }
     int right_fork(int id) const { return (id + 1) % n_; }
@@ -165,11 +157,6 @@ private:
         in_queue_[id] = false;
     }
 
-    // Fair + większa równoległość
-    // Fair + większa równoległość (wariant B):
-    // Chronimy TYLKO filozofa z przodu kolejki (najstarszego głodnego).
-    // Inni mogą dostać granted, o ile nie zabierają mu aktualnie wolnych widelców
-    // i nie kolidują z rezerwacjami w tym przebiegu (reserved_fork).
     void schedule_nolock()
     {
         std::vector<bool> reserved_fork(n_, false);
@@ -181,15 +168,11 @@ private:
         const int head_lf = left_fork(head);
         const int head_rf = right_fork(head);
 
-        // Czy dany filozof próbuje użyć widelca, który aktualnie powinien być "zarezerwowany"
-        // dla heada (bo jest wolny i head go potrzebuje)?
         auto steals_free_fork_from_head = [&](int id, int lf, int rf) -> bool
         {
             if (id == head)
                 return false;
 
-            // Chronimy tylko TE widelce heada, które są w tej chwili wolne.
-            // Jeśli któryś jest zajęty (fork_owner != -1), to i tak nikt inny go nie weźmie.
             if (fork_owner_[head_lf] == -1 && (lf == head_lf || rf == head_lf))
                 return true;
             if (fork_owner_[head_rf] == -1 && (lf == head_rf || rf == head_rf))
@@ -218,8 +201,6 @@ private:
             }
             else
             {
-                // Ktoś ma już granted (czeka, aż się obudzi i zabierze widelce),
-                // więc traktujemy jego widelce jako zarezerwowane w tym przebiegu.
                 reserved_fork[lf] = true;
                 reserved_fork[rf] = true;
             }
@@ -265,7 +246,7 @@ private:
 
     void run_phase_with_progress(int total_ms)
     {
-        const int step_ms = 50; // “płynność” paska
+        const int step_ms = 50;
         int elapsed = 0;
 
         table_.set_progress(id_, 0);
@@ -296,7 +277,6 @@ private:
     }
 };
 
-// RAII dla ncurses
 struct NcursesSession
 {
     NcursesSession()
@@ -362,7 +342,6 @@ static void render_loop(Table &table, const std::atomic<int> &finished_count, in
         mvprintw(row++, 0, "Progress bars fill during THINKING/EATING (Hungry = waiting).");
         row++;
 
-        // Forks (opcjonalnie zostawiłem, bo fajnie pokazuje równoległość)
         mvprintw(row++, 0, "Forks (index:owner, - = free):");
         int col = 0;
         for (int i = 0; i < (int)s.fork_owner.size(); ++i)
@@ -389,7 +368,7 @@ static void render_loop(Table &table, const std::atomic<int> &finished_count, in
         }
         row += 2;
 
-        row++; // mały odstęp po widelcach
+        row++;
 
         // Kolejka głodnych (FIFO)
         mvprintw(row++, 0, "Hungry queue (FIFO): ");
@@ -409,13 +388,26 @@ static void render_loop(Table &table, const std::atomic<int> &finished_count, in
             }
         }
 
-        row++; // odstęp przed tabelą filozofów
+        row++;
 
-        // Tabela filozofów z progress barami
-        int bar_width = std::min(40, std::max(10, COLS - 45)); // dopasuj do okna
-        mvprintw(row++, 0, "ID | STATE     | PROGRESS%s| eaten | forks(L,R) | granted",
-                 (bar_width < 10 ? "" : std::string(bar_width - 8, ' ').c_str()));
-        mvprintw(row++, 0, "---+-----------+-----------------------------------------------");
+        row++;
+
+        int bar_width = 35;
+
+        if (bar_width > COLS - 50)
+            bar_width = std::max(5, COLS - 50);
+
+        int total_prog_width = bar_width + 7;
+
+        std::string sep_line(total_prog_width, '-');
+
+        std::string head_pad = "";
+        if (total_prog_width > 8)
+            head_pad = std::string(total_prog_width - 8, ' ');
+
+        mvprintw(row++, 0, "ID | STATE     | PROGRESS%s | eaten | forks(L,R)", head_pad.c_str());
+
+        mvprintw(row++, 0, "---+-----------+-%s-+-------+-----------", sep_line.c_str());
 
         int n = (int)s.states.size();
         for (int i = 0; i < n; ++i)
@@ -426,17 +418,16 @@ static void render_loop(Table &table, const std::atomic<int> &finished_count, in
 
             int pct = s.progress[i];
             if (st == State::Hungry)
-                pct = 0; // czekanie = pusty pasek (czytelniej)
+                pct = 0;
 
             std::string bar = make_bar(bar_width, pct);
 
             if (has_colors())
                 attron(COLOR_PAIR(color_for_state(st)));
 
-            mvprintw(row, 0, "%2d | %-9s | %s %3d%% | %5d | (%2d,%2d) |   %c",
+            mvprintw(row, 0, "%2d | %-9s | %s %3d%% | %5d | (%2d,%2d)",
                      i, to_string(st), bar.c_str(), pct, s.eat_count[i],
-                     s.fork_owner[lf], s.fork_owner[rf],
-                     s.granted[i] ? 'T' : 'F');
+                     s.fork_owner[lf], s.fork_owner[rf]);
 
             if (has_colors())
                 attroff(COLOR_PAIR(color_for_state(st)));
